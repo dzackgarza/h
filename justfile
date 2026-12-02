@@ -1,44 +1,30 @@
-# Native QC delegation justfile.
-# h is a fork of upstream hypothesis/h and keeps upstream's native QC (tox: ruff,
-# mypy, pytest). The ai-review-ci language gates do not apply to this fork; only the
-# AI review workflows (review-general/slop/pr) run from .github/workflows/.
 
-# tox<4 with the plugins tox.ini requires, run ephemerally (no global install).
 tox := "uvx --python 3.11 --with tox-envfile --with tox-faster --with tox-run-command 'tox<4'"
 
-# List available recipes.
+[private]
 default:
     @just --list
 
-# Commit-tier QC: formatting, lint, and types via upstream's tox envs.
+[private]
 test-commit:
     {{tox}} -qe checkformatting,lint,typecheck
 
-# Push-tier QC: commit tier plus the unit test suite.
+[private]
 test-push: test-commit
     {{tox}} -qe tests
 
-# CI-tier QC: push tier plus the functional test suite.
+[private]
 test-ci: test-push
     {{tox}} -qe functests
 
-# Re-record Mathpix's answers for the PDF annotation walkthrough. Calls the live API with
-# the configured key and costs money, which is why the answers are committed; run it when
-# the walkthrough's selections change or when a crop moves.
 [private]
 _record-pdf-math-fixtures:
     .tox/tests/bin/python tests/corpus/record_mathpix.py
 
-# Re-record what a reader's drag captures on each fixture page. Drives a real browser
-# (H_CHROMIUM_PATH) and lets the pages load their own renderers, so it needs the network;
-# run it when a fixture page or one of the recorded drags changes.
 [private]
 _record-html-selections:
     node tests/corpus/record_html_selections.mjs
 
-# Export what the recovery produces for every drag in the corpus, for the sidebar
-# rendering suite in the client fork to render. No database or network needed: it runs the
-# real extractor against the committed fixture pages.
 [private]
 _export-recovered-quotes:
     node tests/corpus/export_recovered_quotes.mjs
@@ -79,10 +65,8 @@ _test-normalize-annotations-cli:
 _test-search-reindex:
     {{tox}} -qe tests -- tests/unit/h/cli/commands/search_test.py tests/unit/h/search/index_test.py
 
-# Report how stored annotations were recovered: the path distribution, the share that
-# took the paid OCR call, and any annotation holding a recovery this version would not
-# produce. Reads the running dev web process's environment for the database.
 [script(".tox/dev/bin/python")]
+[private]
 recovery-report:
     import os
     from pathlib import Path
@@ -203,16 +187,6 @@ _inspect-search-index:
     )
     print(json.dumps({"total": result["hits"]["total"], "hits": result["hits"]["hits"]}))
 
-# Reconcile the live search index against the annotations actually in Postgres.
-# Four ways the two can disagree, each reported and each a failure: a live row
-# missing from the index (search cannot find it), a live row indexed as a
-# tombstone (same), a deleted row still indexed as live (search returns what was
-# deleted), and an indexed document whose row is gone entirely. The last is what
-# old functest runs, the review tool's marker sessions, and database resets leave
-# behind in a shared dev index. `just _reindex-existing-annotations` does not
-# clear those: `search reindex` walks the Postgres rows and writes each one, so a
-# document whose row is already gone is never visited. Removing them means
-# deleting those documents, or building the index fresh.
 [private]
 [script(".tox/dev/bin/python")]
 _reconcile-search-index:
