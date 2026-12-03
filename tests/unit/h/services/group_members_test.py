@@ -105,18 +105,29 @@ class TestGetMemberships:
 
     def test_offset_and_limit(self, group_members_service, db_session, factories):
         group = factories.Group()
-        users = factories.User.build_batch(size=4)
-        memberships = [GroupMembership(group=group, user=user) for user in users]
-        db_session.add_all(memberships)
+        memberships = {
+            username: GroupMembership(
+                group=group,
+                user=factories.User.build(username=username),
+                created=datetime.fromisoformat(created),
+            )
+            for username, created in [
+                ("user_d", "1970-01-01T00:00:01"),
+                ("user_c", "1970-01-01T00:00:02"),
+                ("user_a", "1970-01-01T00:00:00"),
+                ("user_b", "1970-01-01T00:00:01"),
+            ]
+        }
+        db_session.add_all(memberships.values())
 
         returned_memberships = group_members_service.get_memberships(
             group, offset=1, limit=2
         )
 
-        assert (
-            sorted(returned_memberships, key=attrgetter("id"))
-            == sorted(memberships, key=attrgetter("id"))[1:3]
-        )
+        assert list(returned_memberships) == [
+            memberships["user_b"],
+            memberships["user_d"],
+        ]
 
     def test_order(self, group_members_service, db_session, factories):
         group = factories.Group.build()
@@ -128,9 +139,6 @@ class TestGetMemberships:
         ]
 
         def membership_with_no_created_time(**kwargs):
-            # The `default` in GroupMembership makes it hard to create a
-            # membership with created=None: it gets overridden with the current
-            # time when the DB session is flushed. So we have to do this...
             membership = GroupMembership(**kwargs)
             db_session.add(membership)
             db_session.flush()
@@ -141,12 +149,12 @@ class TestGetMemberships:
             GroupMembership(
                 group=group,
                 user=users[0],
-                created=datetime(1970, 1, 1, 0, 0, 1),  # noqa: DTZ001
+                created=datetime.fromisoformat("1970-01-01T00:00:01"),
             ),
             GroupMembership(
                 group=group,
                 user=users[1],
-                created=datetime(1970, 1, 1, 0, 0, 0),  # noqa: DTZ001
+                created=datetime.fromisoformat("1970-01-01T00:00:00"),
             ),
             membership_with_no_created_time(group=group, user=users[3]),
             membership_with_no_created_time(group=group, user=users[2]),
@@ -159,12 +167,10 @@ class TestGetMemberships:
             (membership.created, membership.user.username)
             for membership in returned_memberships
         ] == [
-            # NULLs are first, ordered by username.
             (None, "user_2"),
             (None, "user_3"),
-            # Non-NULLs are ordered by created time, oldest first.
-            (datetime(1970, 1, 1, 0, 0, 0), "user_1"),  # noqa: DTZ001
-            (datetime(1970, 1, 1, 0, 0, 1), "user_0"),  # noqa: DTZ001
+            (datetime.fromisoformat("1970-01-01T00:00:00"), "user_1"),
+            (datetime.fromisoformat("1970-01-01T00:00:01"), "user_0"),
         ]
 
 
@@ -315,7 +321,7 @@ class TestAddMembers:
 
 class TestUpdateMembers:
     def test_it_adds_users_in_userids(self, factories, group_members_service):
-        group = factories.OpenGroup()  # no members at outset
+        group = factories.OpenGroup()
         new_members = (factories.User(), factories.User())
 
         group_members_service.update_members(
@@ -344,7 +350,7 @@ class TestUpdateMembers:
     def test_it_does_not_remove_members_present_in_userids(
         self, factories, group_members_service, publish
     ):
-        group = factories.OpenGroup()  # no members at outset
+        group = factories.OpenGroup()
         new_members = [factories.User(), factories.User()]
         group.memberships.append(GroupMembership(user=new_members[0]))
         group.memberships.append(GroupMembership(user=new_members[1]))
@@ -384,11 +390,9 @@ class TestUpdateMembers:
 
         group_members_service.update_members(
             group,
-            # Ask the method to add the same member twice:
             [new_member.userid, new_member.userid],
         )
 
-        # It should have added the member only once.
         assert group.members == (new_member,)
 
     def test_it_doesnt_change_existing_memberships(
@@ -448,9 +452,6 @@ class TestFactory:
 @pytest.fixture
 def usr_group_members_service(db_session):
     def fetch(userid):
-        # One doesn't want to couple to the user fetching service but
-        # we do want to be able to fetch user models for internal
-        # module behavior tests
         return db_session.query(User).filter_by(userid=userid).one_or_none()
 
     return fetch
