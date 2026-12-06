@@ -35,7 +35,7 @@ from h.models import Annotation, AnnotationNormalized
 from h.models.document import DocumentURI
 from h.services.pdf_math import (
     MathRecoveryError,
-    clean_pdf_quote,
+    PDFMathRecovery,
     recovery_timeout,
 )
 
@@ -150,8 +150,9 @@ def _html_source_extract(
 
 
 class NormalizationService:
-    def __init__(self, session: orm.Session) -> None:
+    def __init__(self, session: orm.Session, *, mathpix_api_key: str) -> None:
         self._session = session
+        self._pdf_recovery = PDFMathRecovery(api_key=mathpix_api_key)
 
     def normalize(self, annotation: Annotation) -> AnnotationNormalized | None:
         """Recover ``annotation``'s display quote and add its normalized row to the session.
@@ -334,7 +335,13 @@ class NormalizationService:
             msg = f"could not resolve a fetchable PDF URL for {uri!r}"
             raise MathRecoveryError(msg)
         prefix, suffix = _quote_context(annotation)
-        return clean_pdf_quote(url, page, quote, prefix=prefix, suffix=suffix)
+        return self._pdf_recovery.clean_pdf_quote(
+            url,
+            page,
+            quote,
+            prefix=prefix,
+            suffix=suffix,
+        )
 
     def _recover_html(
         self, uri: str, quote: str, prefix: str = "", suffix: str = ""
@@ -384,4 +391,6 @@ class NormalizationService:
 
 
 def factory(_context, request) -> NormalizationService:
-    return NormalizationService(request.db)
+    return NormalizationService(
+        request.db, mathpix_api_key=request.registry.settings["mathpix.api_key"]
+    )

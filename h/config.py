@@ -6,7 +6,7 @@ import os
 from pyramid.config import Configurator
 from pyramid.settings import asbool, aslist
 
-from h.settings import SettingsManager
+from h.settings import SettingError, SettingsManager
 from h.util.logging_filters import ExceptionFilter
 
 __all__ = ("configure",)
@@ -60,6 +60,21 @@ def configure(environ=None, settings=None):  # noqa: PLR0915
     settings_manager.set(
         "sqlalchemy.replica.url", "REPLICA_DATABASE_URL", required=False
     )
+
+    # Resolve the deployment credential before any request can reach PDF recovery.
+    # Check the winning source before SettingsManager's truthiness/coercion rules
+    # can turn an empty environment override into a valid file setting.
+    mathpix_key = environ.get("MATHPIX_API_KEY", settings.get("mathpix.api_key"))
+    if (
+        not isinstance(mathpix_key, str)
+        or not mathpix_key.strip()
+        or mathpix_key != mathpix_key.strip()
+        or not mathpix_key.isascii()
+        or not mathpix_key.isprintable()
+    ):
+        msg = "MATHPIX_API_KEY must be a nonempty, header-safe credential"
+        raise SettingError(msg)
+    settings_manager.set("mathpix.api_key", "MATHPIX_API_KEY", required=True)
 
     # Configuration for Pyramid
     settings_manager.set("secret_key", "SECRET_KEY", type_=_to_utf8, required=True)

@@ -186,6 +186,7 @@ class TestNormalize:
         db_session.flush()
 
         clean_pdf_quote.assert_called_once_with(
+            mock.ANY,  # Bound PDFMathRecovery instance.
             "https://ex.com/paper.pdf",
             3,
             "2K ∼ 0",
@@ -211,7 +212,12 @@ class TestNormalize:
         db_session.flush()
 
         clean_pdf_quote.assert_called_once_with(
-            "https://ex.com/paper.pdf", 3, exact, prefix="", suffix=""
+            mock.ANY,  # Bound PDFMathRecovery instance.
+            "https://ex.com/paper.pdf",
+            3,
+            exact,
+            prefix="",
+            suffix="",
         )
         assert (
             row.normalized_quote
@@ -297,7 +303,7 @@ class TestNormalize:
 
     @pytest.fixture
     def svc(self, db_session):
-        return NormalizationService(db_session)
+        return NormalizationService(db_session, mathpix_api_key="test-key")
 
     @pytest.fixture
     def html_source_extract(self, patch):
@@ -305,7 +311,7 @@ class TestNormalize:
 
     @pytest.fixture
     def clean_pdf_quote(self, patch):
-        return patch("h.services.normalization.clean_pdf_quote")
+        return patch("h.services.pdf_math.PDFMathRecovery.clean_pdf_quote")
 
 
 class TestHtmlSourceExtractRealBoundary:
@@ -427,12 +433,13 @@ class TestResolvePdfUrl:
 
     @pytest.fixture
     def svc(self, db_session):
-        return NormalizationService(db_session)
+        return NormalizationService(db_session, mathpix_api_key="test-key")
 
 
 class TestFactory:
     def test_it(self):
         request = mock.Mock()
+        request.registry.settings = {"mathpix.api_key": "test-key"}
 
         svc = factory(sentinel.context, request)
 

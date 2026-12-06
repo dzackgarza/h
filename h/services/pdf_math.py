@@ -233,39 +233,6 @@ def _selection_png(
     return page.get_pixmap(dpi=_DPI, clip=rect).tobytes("png")
 
 
-def ocr_latex(png: bytes) -> str:
-    """Mathpix OCR of a PNG -> its text with math rendered as ``$…$`` LaTeX.
-
-    Every failure of the OCR round-trip -- a missing key, a network error, a non-2xx
-    response, or a timeout -- is a ``MathRecoveryError`` (never a leaked ``requests`` /
-    config error), so the caller rolls the create back and the outcome logs uniformly.
-    """
-    key = os.environ.get("MATHPIX_API_KEY")
-    if not key:
-        msg = "MATHPIX_API_KEY not set; cannot OCR PDF math"
-        raise MathRecoveryError(msg)
-    try:
-        resp = requests.post(
-            mathpix_endpoint(),
-            headers={"app_key": key},
-            json={
-                "src": "data:image/png;base64," + base64.b64encode(png).decode(),
-                "formats": ["text"],
-                # Emit standard LaTeX: $..$ inline, $$..$$ display -- the recovered quote
-                # is stored verbatim and must paste into a normal LaTeX document without
-                # reformatting. The sidebar renders these with MathJax (full delimiter set).
-                "math_inline_delimiters": ["$", "$"],
-                "math_display_delimiters": ["$$", "$$"],
-            },
-            timeout=recovery_timeout(),
-        )
-        resp.raise_for_status()
-    except requests.RequestException as exc:
-        msg = f"Mathpix OCR request failed: {exc}"
-        raise MathRecoveryError(msg) from exc
-    return resp.json().get("text", "").strip()
-
-
 # Insertion-ordered and bounded: enough to dedupe fetches within a burst of annotations
 # on the same few documents, without accumulating PDF bytes for the life of a web process.
 _PDF_CACHE_MAX = 8
@@ -292,33 +259,72 @@ def _fetch_pdf(uri: str) -> bytes:
     return _pdf_cache[uri]
 
 
-def clean_pdf_quote(
-    uri: str, page_index: int, exact: str, prefix: str = "", suffix: str = ""
-) -> str:
-    """Recover clean LaTeX for a PDF annotation by OCR'ing the region it occupies.
+class PDFMathRecovery:
+    """PDF quote recovery with the deployment's startup-resolved OCR credential."""
 
-    The region is the bounding box of ``exact`` located from the page's own words. Raises
-    ``MathRecoveryError`` -- never returns the raw text-layer quote -- when the page is out of
-    range, the region can't be located, or OCR comes back empty, so a failure surfaces and
-    rolls the create back rather than persisting wrong or raw math.
-    """
-    try:
-        doc = fitz.open(stream=_fetch_pdf(uri), filetype="pdf")
-    except fitz.FileDataError as exc:  # corrupt / non-PDF bytes
-        msg = f"PDF at {uri!r} could not be opened: {exc}"
-        raise MathRecoveryError(msg) from exc
-    # The document is closed on every exit path (the context manager covers the raising
-    # ones too); leaking handles would exhaust file descriptors in a long-lived worker.
-    with doc:
-        if not 0 <= page_index < doc.page_count:
-            msg = f"PDF page {page_index} is out of range (0..{doc.page_count - 1})"
+    def __init__(self, *, api_key: str) -> None:
+        self._api_key = api_key
+
+    def ocr_latex(self, png: bytes) -> str:
+        """Mathpix OCR of a PNG -> its text with math rendered as ``$…$`` LaTeX.
+
+        The caller supplies the credential resolved at application startup. Network errors,
+        non-2xx responses and timeouts are ``MathRecoveryError`` failures, so the caller
+        rolls the create back and the outcome logs uniformly.
+        """
+        try:
+            resp = requests.post(
+                mathpix_endpoint(),
+                headers={"app_key": self._api_key},
+                json={
+                    "src": "data:image/png;base64," + base64.b64encode(png).decode(),
+                    "formats": ["text"],
+                    # Emit standard LaTeX: $..$ inline, $$..$$ display -- the recovered quote
+                    # is stored verbatim and must paste into a normal LaTeX document without
+                    # reformatting. The sidebar renders these with MathJax (full delimiter set).
+                    "math_inline_delimiters": ["$", "$"],
+                    "math_display_delimiters": ["$$", "$$"],
+                },
+                timeout=recovery_timeout(),
+            )
+            resp.raise_for_status()
+        except requests.RequestException as exc:
+            msg = f"Mathpix OCR request failed: {exc}"
+            raise MathRecoveryError(msg) from exc
+        return resp.json().get("text", "").strip()
+
+    def clean_pdf_quote(
+        self,
+        uri: str,
+        page_index: int,
+        exact: str,
+        prefix: str = "",
+        suffix: str = "",
+    ) -> str:
+        """Recover clean LaTeX for a PDF annotation by OCR'ing the region it occupies.
+
+        The region is the bounding box of ``exact`` located from the page's own words. Raises
+        ``MathRecoveryError`` -- never returns the raw text-layer quote -- when the page is out of
+        range, the region can't be located, or OCR comes back empty, so a failure surfaces and
+        rolls the create back rather than persisting wrong or raw math.
+        """
+        try:
+            doc = fitz.open(stream=_fetch_pdf(uri), filetype="pdf")
+        except fitz.FileDataError as exc:  # corrupt / non-PDF bytes
+            msg = f"PDF at {uri!r} could not be opened: {exc}"
+            raise MathRecoveryError(msg) from exc
+        # The document is closed on every exit path (the context manager covers the raising
+        # ones too); leaking handles would exhaust file descriptors in a long-lived worker.
+        with doc:
+            if not 0 <= page_index < doc.page_count:
+                msg = f"PDF page {page_index} is out of range (0..{doc.page_count - 1})"
+                raise MathRecoveryError(msg)
+            png = _selection_png(doc[page_index], exact, prefix=prefix, suffix=suffix)
+            if png is None:
+                msg = "PDF region could not be located for the quote"
+                raise MathRecoveryError(msg)
+        ocr = self.ocr_latex(png)
+        if not ocr.strip():
+            msg = "OCR returned empty output for the PDF region"
             raise MathRecoveryError(msg)
-        png = _selection_png(doc[page_index], exact, prefix=prefix, suffix=suffix)
-        if png is None:
-            msg = "PDF region could not be located for the quote"
-            raise MathRecoveryError(msg)
-    ocr = ocr_latex(png)
-    if not ocr.strip():
-        msg = "OCR returned empty output for the PDF region"
-        raise MathRecoveryError(msg)
-    return ocr.strip()
+        return ocr.strip()

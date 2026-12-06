@@ -275,9 +275,7 @@ def replayed_ocr(monkeypatch):
     import requests  # noqa: PLC0415
 
     recordings = json.loads(RECORDINGS.read_text())
-    # The recovery refuses to run without a key, and rightly so; the replay stands in for
-    # the account the recordings were made with.
-    monkeypatch.setenv("MATHPIX_API_KEY", "replayed-from-tests/corpus")
+    # The application was configured with the replay account at startup.
 
     class _Replayed:
         def __init__(self, body):
@@ -290,6 +288,7 @@ def replayed_ocr(monkeypatch):
             return self._body
 
     def post(_url, **kwargs):
+        assert kwargs["headers"]["app_key"] == "recorded-fixtures"
         png = base64.b64decode(kwargs["json"]["src"].split(",", 1)[1])
         digest = hashlib.sha256(png).hexdigest()
         recording = recordings.get(digest)
