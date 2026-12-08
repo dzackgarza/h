@@ -10,14 +10,21 @@ with text at known positions: a real boundary, no network, no OCR.
 from __future__ import annotations
 
 import http.server
+import logging
 import threading
 
 import pymupdf as fitz
 import pytest
+from pyramid.request import Request, apply_request_extensions
+from sqlalchemy.orm import Session
 
-from h.services import pdf_math
+from h.config import configure
+from h.models import Annotation
+from h.services import NormalizationService, pdf_math
 from h.services.pdf_math import MathRecoveryError
 from tests.common import mathpix
+
+PDF_RECOVERY = pdf_math.PDFMathRecovery(api_key="recorded-fixtures")
 
 #: What the real Mathpix API returned for the rendered regions below, replayed from
 #: `tests/corpus/mathpix/` and copied here verbatim. Recorded, never hand-written: an
@@ -39,7 +46,6 @@ def mathpix_api(monkeypatch):
     """
     emulator, server, thread = mathpix.serving()
     monkeypatch.setenv("MATHPIX_API_URL", emulator.url)
-    monkeypatch.setenv("MATHPIX_API_KEY", "recorded-fixtures")
     try:
         yield emulator
     finally:
@@ -175,8 +181,10 @@ def test_clean_pdf_quote_returns_the_ocr_latex():
     uri = "http://test.invalid/ok.pdf"
     pdf_math._pdf_cache[uri] = doc.tobytes()  # noqa: SLF001 - seed fetch cache: real bytes, no network
 
-    result = pdf_math.clean_pdf_quote(
-        uri, 0, "the residue is some finite data attached here"
+    result = PDF_RECOVERY.clean_pdf_quote(
+        uri,
+        0,
+        "the residue is some finite data attached here",
     )
 
     assert result == RECORDED_RESIDUE
@@ -191,7 +199,11 @@ def test_the_ocr_request_is_one_mathpix_would_accept(mathpix_api):
     uri = "http://test.invalid/request-shape.pdf"
     pdf_math._pdf_cache[uri] = doc.tobytes()  # noqa: SLF001
 
-    pdf_math.clean_pdf_quote(uri, 0, "the residue is some finite data attached here")
+    PDF_RECOVERY.clean_pdf_quote(
+        uri,
+        0,
+        "the residue is some finite data attached here",
+    )
 
     call = mathpix_api.last()
     assert call.path == "/v3/text"
@@ -207,11 +219,10 @@ def test_the_ocr_request_is_one_mathpix_would_accept(mathpix_api):
 def test_an_unset_endpoint_fails_the_ocr_as_a_recovery_failure(monkeypatch):
     # Where the paid call goes is deployment configuration, like the timeouts. Unset, the
     # recovery fails by name rather than posting somewhere unintended.
-    monkeypatch.setenv("MATHPIX_API_KEY", "test-key")
     monkeypatch.delenv("MATHPIX_API_URL", raising=False)
 
     with pytest.raises(pdf_math.MissingRecoverySettingError) as failure:
-        pdf_math.ocr_latex(b"\x89PNG")
+        PDF_RECOVERY.ocr_latex(b"\x89PNG")
 
     # Which setting, from the exception's own field -- an operator has to be told what to
     # set, and the two required settings must not be confusable.
@@ -225,7 +236,9 @@ def test_a_non_2xx_from_mathpix_becomes_a_recovery_failure(mathpix_api):
     mathpix_api.expect_no_recording()
 
     with pytest.raises(MathRecoveryError):
-        pdf_math.ocr_latex(_png_of("an image no fixture was ever recorded for"))
+        PDF_RECOVERY.ocr_latex(
+            _png_of("an image no fixture was ever recorded for"),
+        )
 
 
 def test_clean_pdf_quote_raises_when_page_is_out_of_range():
@@ -233,7 +246,7 @@ def test_clean_pdf_quote_raises_when_page_is_out_of_range():
     uri = "http://test.invalid/a.pdf"
     pdf_math._pdf_cache[uri] = doc.tobytes()  # noqa: SLF001
     with pytest.raises(MathRecoveryError, match="out of range"):
-        pdf_math.clean_pdf_quote(uri, 5, "the raw exact quote")
+        PDF_RECOVERY.clean_pdf_quote(uri, 5, "the raw exact quote")
 
 
 def test_clean_pdf_quote_raises_when_region_cannot_be_located():
@@ -242,7 +255,11 @@ def test_clean_pdf_quote_raises_when_region_cannot_be_located():
     pdf_math._pdf_cache[uri] = doc.tobytes()  # noqa: SLF001
     # A quote that isn't on the page -> no region -> raise, never an OCR of the wrong slice.
     with pytest.raises(MathRecoveryError, match="could not be located"):
-        pdf_math.clean_pdf_quote(uri, 0, "a selection that does not occur on this page")
+        PDF_RECOVERY.clean_pdf_quote(
+            uri,
+            0,
+            "a selection that does not occur on this page",
+        )
 
 
 @pytest.mark.usefixtures("mathpix_api")
@@ -256,14 +273,11 @@ def test_clean_pdf_quote_raises_when_ocr_is_empty():
     uri = "http://test.invalid/empty.pdf"
     pdf_math._pdf_cache[uri] = doc.tobytes()  # noqa: SLF001
     with pytest.raises(MathRecoveryError, match="empty"):
-        pdf_math.clean_pdf_quote(uri, 0, "the residue is some finite data attached")
-
-
-def test_ocr_latex_raises_math_recovery_error_when_key_missing(monkeypatch):
-    # A missing key is a recovery failure (rolls the create back), not a leaked config error.
-    monkeypatch.delenv("MATHPIX_API_KEY", raising=False)
-    with pytest.raises(MathRecoveryError, match="MATHPIX_API_KEY"):
-        pdf_math.ocr_latex(b"\x89PNG")
+        PDF_RECOVERY.clean_pdf_quote(
+            uri,
+            0,
+            "the residue is some finite data attached",
+        )
 
 
 def test_ocr_latex_wraps_mathpix_request_failure(monkeypatch):
@@ -271,11 +285,10 @@ def test_ocr_latex_wraps_mathpix_request_failure(monkeypatch):
     # rolls back and logs uniformly rather than leaking a raw requests exception. The
     # endpoint below is a closed port on the loopback: a real failed connection, not an
     # exception planted in `requests`.
-    monkeypatch.setenv("MATHPIX_API_KEY", "test-key")
     monkeypatch.setenv("MATHPIX_API_URL", "http://127.0.0.1:1/v3/text")
 
     with pytest.raises(MathRecoveryError, match="Mathpix OCR request failed"):
-        pdf_math.ocr_latex(b"\x89PNG")
+        PDF_RECOVERY.ocr_latex(b"\x89PNG")
 
 
 def test_fetch_pdf_evicts_the_oldest_entry_beyond_the_cache_bound():
@@ -343,7 +356,7 @@ def test_clean_pdf_quote_recovers_a_selection_that_ends_in_math():
     uri = "http://test.invalid/ends-in-math.pdf"
     pdf_math._pdf_cache[uri] = doc.tobytes()  # noqa: SLF001
 
-    result = pdf_math.clean_pdf_quote(
+    result = PDF_RECOVERY.clean_pdf_quote(
         uri,
         0,
         "surfaces ( Z,  M )   with   a   2-divisible   polarization   M  =  L ⊗ 2",
@@ -374,11 +387,10 @@ class TestRecoveryTimeoutSetting:
     def test_a_malformed_timeout_fails_the_ocr_path_as_a_recovery_failure(
         self, monkeypatch
     ):
-        monkeypatch.setenv("MATHPIX_API_KEY", "test-key")
         monkeypatch.setenv("H_MATH_NORMALIZE_TIMEOUT", "half a minute")
 
         with pytest.raises(MathRecoveryError) as failure:
-            pdf_math.ocr_latex(b"\x89PNG")
+            PDF_RECOVERY.ocr_latex(b"\x89PNG")
 
         assert "H_MATH_NORMALIZE_TIMEOUT" in str(failure.value)
         assert "half a minute" in str(failure.value)
@@ -391,8 +403,10 @@ class TestRecoveryTimeoutSetting:
         monkeypatch.setenv("H_MATH_NORMALIZE_TIMEOUT", "-")
 
         with pytest.raises(MathRecoveryError) as failure:
-            pdf_math.clean_pdf_quote(
-                "http://test.invalid/never-fetched.pdf", 0, "a quote to recover"
+            PDF_RECOVERY.clean_pdf_quote(
+                "http://test.invalid/never-fetched.pdf",
+                0,
+                "a quote to recover",
             )
 
         assert "H_MATH_NORMALIZE_TIMEOUT" in str(failure.value)
@@ -400,15 +414,13 @@ class TestRecoveryTimeoutSetting:
     def test_an_absent_timeout_and_a_malformed_one_are_different_failures(
         self, monkeypatch
     ):
-        monkeypatch.setenv("MATHPIX_API_KEY", "test-key")
-
         monkeypatch.delenv("H_MATH_NORMALIZE_TIMEOUT", raising=False)
         with pytest.raises(MathRecoveryError) as absent:
-            pdf_math.ocr_latex(b"\x89PNG")
+            PDF_RECOVERY.ocr_latex(b"\x89PNG")
 
         monkeypatch.setenv("H_MATH_NORMALIZE_TIMEOUT", "thirty")
         with pytest.raises(MathRecoveryError) as malformed:
-            pdf_math.ocr_latex(b"\x89PNG")
+            PDF_RECOVERY.ocr_latex(b"\x89PNG")
 
         assert type(absent.value) is not type(malformed.value)
 
@@ -421,8 +433,59 @@ class TestRecoveryTimeoutSetting:
         uri = "http://test.invalid/valid-timeout.pdf"
         pdf_math._pdf_cache[uri] = doc.tobytes()  # noqa: SLF001 - seeded bytes, no network
 
-        result = pdf_math.clean_pdf_quote(
-            uri, 0, "the residue is some finite data attached here"
+        result = PDF_RECOVERY.clean_pdf_quote(
+            uri,
+            0,
+            "the residue is some finite data attached here",
         )
 
         assert result == RECORDED_RESIDUE
+
+
+def test_registered_normalization_service_uses_startup_credential(
+    mathpix_api, monkeypatch, caplog
+):
+    caplog.set_level(logging.INFO)
+    # Use the real configuration, registry, service registration, PDF crop and HTTP
+    # replay. Change the process environment after configuration: a late lookup
+    # would send the wrong credential, even though startup had a valid one.
+    config = configure(
+        environ={"MATHPIX_API_KEY": "startup-fixture-key"},
+        settings={
+            "es.url": "http://127.0.0.1:1",
+            "sqlalchemy.url": "postgresql://localhost:1/unreachable",
+            "secret_key": "notasecret",
+            "h_api_auth_cookie_secret_key": b"test-cookie-key",
+            "h_api_auth_cookie_salt": b"test-cookie-salt",
+        },
+    )
+    config.include("pyramid_services")
+    config.include("h.services")
+    config.commit()
+    monkeypatch.setenv("MATHPIX_API_KEY", "changed-after-startup")
+
+    exact = "the residue is some finite data attached here"
+    with _doc_with_lines([(100, exact)]) as doc:
+        uri = "http://test.invalid/startup-key.pdf"
+        pdf_math._pdf_cache[uri] = doc.tobytes()  # noqa: SLF001 - real cached PDF
+
+    request = Request.blank("/")
+    request.registry = config.registry
+    apply_request_extensions(request)
+    with Session() as session:
+        request.db = session
+        annotation = Annotation(
+            target_uri=uri,
+            target_selectors=[
+                {"type": "TextQuoteSelector", "exact": exact},
+                {"type": "PageSelector", "index": 0},
+            ],
+        )
+        row = request.find_service(NormalizationService).normalize(annotation)
+        assert row.normalized_quote == RECORDED_RESIDUE
+        assert row.method == "ocr"
+        assert row in session
+
+    assert mathpix_api.last().headers["app_key"] == "startup-fixture-key"
+    assert "startup-fixture-key" not in caplog.text
+    assert "changed-after-startup" not in caplog.text

@@ -64,6 +64,7 @@ class TestHandleAnnotationEventSpeed:  # pragma: no cover
             "h.app_url": "http://example.com",
             "h.authority": "example.com",
             "secret_key": "notasecret",
+            "mathpix.api_key": "recorded-fixtures",
         }
 
         return create_app(None, **settings).registry

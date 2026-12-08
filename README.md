@@ -42,6 +42,15 @@ First you'll need to install:
   On macOS: `brew install node`.
 * [Yarn](https://yarnpkg.com/): `sudo npm install -g yarn`.
 
+The annotation service requires a Mathpix API credential for PDF OCR. Supply
+`MATHPIX_API_KEY` via the deployment environment (including the local development
+shell), or `mathpix.api_key` via private application configuration. The environment
+takes precedence: an explicitly empty or invalid override is a startup error, not
+a fallback to a file setting. A credential must be nonempty, printable ASCII with
+no surrounding whitespace. The application resolves it once at startup; restart
+processes to rotate it. Startup does not make a paid Mathpix request or attempt to
+validate the account remotely. Never commit the credential to source control.
+
 Then to set up your development environment:
 
 ```terminal

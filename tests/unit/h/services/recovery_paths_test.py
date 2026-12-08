@@ -113,4 +113,4 @@ class TestRecoveryPaths:
 
     @pytest.fixture
     def svc(self, db_session):
-        return NormalizationService(db_session)
+        return NormalizationService(db_session, mathpix_api_key="test-key")
