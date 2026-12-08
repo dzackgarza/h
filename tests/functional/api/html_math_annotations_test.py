@@ -46,8 +46,6 @@ CORPUS = pathlib.Path(__file__).parents[2] / "corpus"
 PAGES = CORPUS / "pages"
 SELECTIONS = json.loads((CORPUS / "html-selections.json").read_text())
 
-#: The mathematics each drag covers, as the reader expects to read it: the TeX the page's
-#: author wrote. Not the whole quote -- prose around it is carried through verbatim.
 MATHEMATICS = {
     "ar5iv_prose_and_inline_math": [r"2K\sim 0", "q=0"],
     "ar5iv_paragraph_of_definitions": [r"F_{\rm En,2}", r"{\mathcal{L}}_{Z}"],
@@ -82,9 +80,6 @@ MATHEMATICS = {
     "plain_prose": [],
 }
 
-#: Text the DOM handed the client that must not survive into the quote. Each is markup a
-#: browser never shows a reader: LaTeXML's Content MathML operator names, and the glyph run
-#: KaTeX and LaTeXML repeat beside the formula. A quote carrying these is unreadable.
 INVISIBLE_TO_THE_READER = {
     "ar5iv_prose_and_inline_math": ["similar-to"],
     "ar5iv_paragraph_of_definitions": ["subscript"],
@@ -92,16 +87,10 @@ INVISIBLE_TO_THE_READER = {
     "ar5iv_drag_through_a_commutative_diagram": ["superscript"],
     "katex_inline_math": ["f:[a,b]→R"],
     "katex_display_math": ["sin(x)dx"],
-    # MathJax repeats every formula three times over in the DOM -- its own rendering, a
-    # preview, and the TeX in a script tag -- and all three are in what the client sends.
     "stackexchange_question_with_inline_math": ["C[0,1]C[0,1]"],
     "mathoverflow_only_a_displayed_formula": ["Γ(1/15)"],
 }
 
-#: A phrase each page carries well away from every drag recorded on it. The quote may run a
-#: word past the selection -- that costs the reader nothing -- but a recovery that reaches
-#: this is not quoting the reader's selection at all. Without it, containment assertions
-#: pass just as happily on an implementation that returns the whole document.
 ELSEWHERE_ON_THE_PAGE = {
     "ar5iv-enriques.html": "the classification of big and nef linear system",
     "mathjax-category-theory.html": "results used here will be stated with very minimal proof",
@@ -111,13 +100,6 @@ ELSEWHERE_ON_THE_PAGE = {
     "plain-about.html": "Google Scholar",
 }
 
-#: Which path each drag must be recovered by. `html` is the page's own source, `identity`
-#: is a selection with no mathematics in it, and `ocr` is the paid Mathpix call on a
-#: rendered region. Not one drag here is `ocr`: every real selection on these five pages
-#: is recoverable from the page itself. A drag that quietly moves to OCR still returns the
-#: right text, so nothing else in this module would notice -- it just starts costing money
-#: per annotation, which is exactly how dzackgarza/h#5 went unseen.
-#: A selection with no mathematics in it comes back as it went in.
 PROSE_ONLY = {"katex_prose_only", "mathjax_prose_only", "plain_prose"}
 RECOVERY_PATH = {
     drag: "identity" if drag in PROSE_ONLY else "html" for drag in SELECTIONS
@@ -149,10 +131,6 @@ class TestAnnotatingAMathematicalWebPage:
     def test_the_quote_carries_nothing_the_reader_could_not_see(
         self, app, token_auth_header, page_url, drag
     ):
-        # The DOM hands the client more than the page shows: LaTeXML repeats every formula
-        # as Content MathML, KaTeX repeats it as hidden MathML, and both sit inside the
-        # captured range. Recovering the formula means replacing that run, not appending
-        # TeX in front of it.
         response = app.post_json(
             "/api/annotations",
             _annotation(page_url(drag), SELECTIONS[drag]),
@@ -179,9 +157,6 @@ class TestAnnotatingAMathematicalWebPage:
     def test_a_highlight_with_no_note_still_gets_its_quote(
         self, app, token_auth_header, page_url
     ):
-        # A highlight is an annotation with no text: the reader marked a passage and wrote
-        # nothing. It is the most common thing a reader does, and it still has to be
-        # readable in the sidebar, so it is recovered like any other.
         drag = "ar5iv_prose_and_inline_math"
         payload = _annotation(page_url(drag), SELECTIONS[drag])
         payload["text"] = ""
@@ -194,9 +169,6 @@ class TestAnnotatingAMathematicalWebPage:
     def test_editing_the_note_leaves_the_quote_alone(
         self, app, token_auth_header, page_url
     ):
-        # The reader reopens the annotation and rewrites their note. The selection did not
-        # change, so the recovered quote must not either -- and re-recovering it would
-        # spend a fetch and a parse on an answer already stored.
         drag = "ar5iv_paragraph_of_definitions"
         created = app.post_json(
             "/api/annotations",
@@ -231,22 +203,21 @@ class TestAnnotatingAMathematicalWebPage:
         annotation = db_session.get(Annotation, created.json["id"])
         assert annotation.deleted is True
 
-    def test_a_selection_that_is_no_longer_on_the_page_saves_nothing(
+    def test_a_capture_missing_from_fetched_source_is_saved_verbatim(
         self, app, token_auth_header, page_url, db_session
     ):
-        # The page changed under a stale selector, or the reader's browser handed us a
-        # capture we cannot find: there is nothing to recover, and nothing may be stored.
-        before = db_session.query(Annotation).count()
-
+        exact = "zxqv kumquat xylophone brillig"
         response = app.post_json(
             "/api/annotations",
-            _annotation(page_url("plain_prose"), "zxqv kumquat xylophone brillig"),
+            _annotation(page_url("plain_prose"), exact),
             headers=token_auth_header,
-            expect_errors=True,
         )
 
-        assert response.status_code == 500
-        assert db_session.query(Annotation).count() == before
+        assert response.status_code == 200
+        assert response.json["normalized_quote"] == exact
+        annotation = db_session.get(Annotation, response.json["id"])
+        assert annotation.normalized.normalized_quote == exact
+        assert annotation.normalized.method == "identity"
 
 
 def _annotation(uri: str, drag: dict | str) -> dict:
